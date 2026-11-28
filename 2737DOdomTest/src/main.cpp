@@ -740,6 +740,9 @@ int main() {
             if (Controller1.ButtonB.pressing()) return 0;
             const bool controllerConnected = Controller1.installed();
             const bool startPressed = Controller1.ButtonA.pressing();
+
+            // check if the A button has been pressed to start the test, but only if the controller is connected
+            // The if statement in the next line breaks the loop if the conditions are satisfied
             if (controllerConnected && startWasReleased && startPressed) break;
             startWasReleased = controllerConnected && !startPressed;
             const char* prompt = !controllerConnected ? "Waiting for Controller link" :

@@ -46,25 +46,20 @@ inertial  Inertial0           = inertial(PORT7);
 
 // Tracking wheels. Flip the bool if a wheel counts backwards; verify with the
 // live readout in odomTask before you trust anything downstream.
-rotation  Rotation_vertL      = rotation(PORT18, true);   // left  vertical
-rotation  Rotation_vertR      = rotation(PORT19, false);  // right vertical
-rotation  Rotation_horizontal = rotation(PORT17, false);  // strafe
+rotation  Rotation_vertL      = rotation(PORT18, false);  // left  vertical
+rotation  Rotation_vertR      = rotation(PORT19, true);   // right vertical
+rotation  Rotation_horizontal = rotation(PORT17, true);   // strafe
 
-// --- drivetrain ------------------------------------------------------------
-motor leftMotor1  = motor(PORT2,  ratio6_1, false);
-motor leftMotor2  = motor(PORT4,  ratio6_1, true);
-motor leftMotor3  = motor(PORT6,  ratio6_1, false);
-motor rightMotor1 = motor(PORT1,  ratio6_1, true);
-motor rightMotor2 = motor(PORT3,  ratio6_1, false);
-motor rightMotor3 = motor(PORT13, ratio6_1, true);
-motor intakeMotor1 = motor(PORT11, ratio6_1, true);
-motor intakeMotor2 = motor(PORT12, ratio6_1, false);
-
-motor_group LeftDrive  = motor_group(leftMotor1,  leftMotor2,  leftMotor3);
-motor_group RightDrive = motor_group(rightMotor1, rightMotor2, rightMotor3);
-motor_group Intake     = motor_group(intakeMotor1, intakeMotor2);
-
-smartdrive driveTrain = smartdrive(LeftDrive, RightDrive, Inertial0,319.19, 320, 40, mm, 1.6666666666666667);
+// --- X-drive ---------------------------------------------------------------
+// Provisional ports and reversals from the previous drivetrain.
+// Verify each wheel's port, cartridge, and direction on the robot.
+motor frontLeftDrive(PORT2, ratio6_1, true);
+motor frontRightDrive(PORT1, ratio6_1, false);
+motor backLeftDrive(PORT12, ratio6_1, true);
+motor backRightDrive(PORT13, ratio6_1, false);
+motor* const driveMotors[] = {
+    &frontLeftDrive, &frontRightDrive, &backLeftDrive, &backRightDrive
+};
 
 vex::mutex position_mutex;
 
@@ -89,6 +84,8 @@ double inertial_ratio = 360.0 / 360.0;  // inertial scale correction
 double x_current     = 0.0;
 double y_current     = 0.0;
 double global_heading = PI / 2.0;   // radians, math convention
+constexpr double minFieldPositionIn = 9.0;
+constexpr double maxFieldPositionIn = 135.0;
 
 double prev_vertL    = 0.0;   // last raw reading, turns
 double prev_vertR    = 0.0;
@@ -110,9 +107,9 @@ double heading_disagreement_deg = 0.0;
 // ===========================================================================
 enum HeadingSource { HEADING_WHEELS, HEADING_INERTIAL, HEADING_FUSED };
 
-// Start on HEADING_WHEELS while you calibrate the track width. Once the wheel
-// heading closes a 10-rotation spin cleanly, switch to HEADING_FUSED.
-HeadingSource heading_source = HEADING_WHEELS;
+// Use the inertial heading while checking why the tracking wheels report the
+// opposite turn direction. The wheel estimate still feeds the wheel-imu readout.
+HeadingSource heading_source = HEADING_INERTIAL;
 
 // Fusion weight for HEADING_FUSED: 0.0 = pure wheels, 1.0 = pure inertial.
 // This is a per-tick blend of the two yaw-rate estimates, not a drift
@@ -278,8 +275,8 @@ void updateOdometry() {
     y_current += local_y * sin(heading_mid) - local_x * cos(heading_mid);
 
     // field is 144 in; clamp to keep a bad frame from poisoning downstream math
-    x_current = clamp(x_current, 9.0, 135.0);
-    y_current = clamp(y_current, 9.0, 135.0);
+    x_current = clamp(x_current, minFieldPositionIn, maxFieldPositionIn);
+    y_current = clamp(y_current, minFieldPositionIn, maxFieldPositionIn);
 
     position_mutex.unlock();
 }
@@ -316,27 +313,36 @@ int odomTask() {
 
         if (++frame >= 20) {
             frame = 0;
+            position_mutex.lock();
+            const double xIn = x_current;
+            const double yIn = y_current;
+            const double headingDeg = global_heading * 180.0 / PI;
+            position_mutex.unlock();
+
+            printf("ODOM,%.0f,%.2f,%.2f,%.2f\n", Brain.timer(msec), xIn, yIn, headingDeg);
+            fflush(stdout);
+
             Brain.Screen.setCursor(1, 1);
             Brain.Screen.clearLine();
-            Brain.Screen.print("X: %.2f", x_current);
+            Brain.Screen.print("X: %.2f", xIn);
             Controller1.Screen.setCursor(1, 1);
             Controller1.Screen.clearLine();
-            Controller1.Screen.print("X: %.2f", x_current);
+            Controller1.Screen.print("X: %.2f", xIn);
 
             Brain.Screen.setCursor(2, 1);
             Brain.Screen.clearLine();
-            Brain.Screen.print("Y: %.2f", y_current);
+            Brain.Screen.print("Y: %.2f", yIn);
             Controller1.Screen.setCursor(2, 1);
             Controller1.Screen.clearLine();
-            Controller1.Screen.print("Y: %.2f", y_current);
+            Controller1.Screen.print("Y: %.2f", yIn);
 
 
             Brain.Screen.setCursor(3, 1);
             Brain.Screen.clearLine();
-            Brain.Screen.print("H: %.2f deg", currentHeadingDeg());
+            Brain.Screen.print("H: %.2f deg", headingDeg);
             Controller1.Screen.setCursor(3, 1);
             Controller1.Screen.clearLine();
-            Controller1.Screen.print("H: %.2f deg", currentHeadingDeg());
+            Controller1.Screen.print("H: %.2f deg", headingDeg);
 
 
             // If this number walks away from 0, your track width is wrong or
@@ -397,26 +403,11 @@ void preMatch(double startHeadingDeg = 90.0,
     Brain.Screen.print("preMatch: configuring motors...");
 
     // ---- motors -----------------------------------------------------------
-    LeftDrive.setStopping(brake);
-    RightDrive.setStopping(brake);
-    LeftDrive.setVelocity(100, percent);
-    RightDrive.setVelocity(100, percent);
-    LeftDrive.setMaxTorque(100, percent);
-    RightDrive.setMaxTorque(100, percent);
-    LeftDrive.resetPosition();
-    RightDrive.resetPosition();
-    LeftDrive.stop();
-    RightDrive.stop();
-
-    Intake.setStopping(coast);
-    Intake.setVelocity(100, percent);
-    Intake.setMaxTorque(100, percent);
-    Intake.resetPosition();
-    Intake.stop();
-
-    driveTrain.setDriveVelocity(80, percent);
-    driveTrain.setTurnVelocity(50, percent);
-    driveTrain.setStopping(brake);
+    for (motor* driveMotor : driveMotors) {
+        driveMotor->setStopping(coast);
+        driveMotor->resetPosition();
+        driveMotor->stop();
+    }
 
     // ---- tracking wheels --------------------------------------------------
     Brain.Screen.setCursor(2, 1);
@@ -483,14 +474,290 @@ void preMatch(double startHeadingDeg = 90.0,
 }
 
 // ===========================================================================
+//                            MOVE TO FIELD POINT
+// ===========================================================================
+struct PidGains {
+    double kP, kI, kD;
+};
+
+struct PidAxis {
+    const PidGains gains;
+    double integralPercent = 0.0;
+    double previousError = 0.0;
+    bool hasPreviousError = false;
+
+    explicit PidAxis(PidGains gains) : gains(gains) {}
+
+    double update(double error, double dtSec, bool isAngle = false) {
+        double rate = 0.0;
+        if (hasPreviousError && dtSec > 0.0) {
+            // Limit the I term so it can't build up an unchecked command.
+            integralPercent = clamp(integralPercent + gains.kI * error * dtSec, -5.0, 5.0);
+            double change = error - previousError;
+            if (isAngle) change = wrapRad(change);
+            rate = change / dtSec;
+        }
+        previousError = error;
+        hasPreviousError = true;
+        return gains.kP * error + integralPercent + gains.kD * rate;
+    }
+};
+
+// Call after starting odomTask. The robot holds its starting heading as it moves.
+const char* moveToPoint(double targetXIn, double targetYIn,
+                        PidGains xGains, PidGains yGains, PidGains headingGains,
+                        double timeoutSec, bool enableMotors) {
+    if (!(targetXIn >= minFieldPositionIn && targetXIn <= maxFieldPositionIn &&
+          targetYIn >= minFieldPositionIn && targetYIn <= maxFieldPositionIn)) {
+        printf("Move rejected: target must be inside the odometry limits (9 to 135 in).\n");
+        return "target outside odometry limits";
+    }
+
+    if (enableMotors) {
+        for (motor* driveMotor : driveMotors) {
+            if (!driveMotor->installed()) {
+                printf("Move rejected: check the drive motor ports.\n");
+                return "drive motor missing";
+            }
+        }
+        const bool leftInstalled = Rotation_vertL.installed();
+        const bool rightInstalled = Rotation_vertR.installed();
+        const bool strafeInstalled = Rotation_horizontal.installed();
+        if (!leftInstalled || !rightInstalled || !strafeInstalled) {
+            char status[48];
+            snprintf(status, sizeof(status), "L%d:%s R%d:%s S%d:%s",
+                     static_cast<int>(Rotation_vertL.index()) + 1, leftInstalled ? "OK" : "MISSING",
+                     static_cast<int>(Rotation_vertR.index()) + 1, rightInstalled ? "OK" : "MISSING",
+                     static_cast<int>(Rotation_horizontal.index()) + 1, strafeInstalled ? "OK" : "MISSING");
+            Brain.Screen.printAt(10, 180, true, "%s", status);
+            printf("Move rejected: %s\n", status);
+            return "tracking sensor missing";
+        }
+        if (heading_source != HEADING_WHEELS && !Inertial0.installed()) {
+            printf("Move rejected: inertial sensor missing at port %d\n",
+                   static_cast<int>(Inertial0.index()) + 1);
+            return "inertial sensor missing";
+        }
+    }
+
+    PidAxis xPid(xGains);
+    PidAxis yPid(yGains);
+    PidAxis headingPid(headingGains);
+    constexpr double positionToleranceIn = 0.5;
+    const double headingToleranceRad = 3.0 * PI / 180.0;
+    constexpr double maxWheelPercent = 20.0;
+    const double targetHeadingRad = currentHeadingRad();
+    const double startSec = Brain.timer(msec) / 1000.0;
+    double previousSec = startSec;
+    double nextPrintSec = startSec;
+    const char* result = "time limit reached";
+    double endXIn, endYIn, headingRad;
+
+    printf("%s to (%.1f, %.1f) in\n", enableMotors ? "Driving" : "Dry run", targetXIn, targetYIn);
+    while (true) {
+        const double nowSec = Brain.timer(msec) / 1000.0;
+        // Capture the same pose for the completion check and final report.
+        position_mutex.lock();
+        endXIn = x_current;
+        endYIn = y_current;
+        headingRad = global_heading;
+        position_mutex.unlock();
+
+        if (nowSec - startSec >= timeoutSec) break;
+        if (Controller1.ButtonB.pressing()) {
+            result = "canceled";
+            break;
+        }
+
+        const double dx = targetXIn - endXIn;
+        const double dy = targetYIn - endYIn;
+
+        if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(headingRad) ||
+            !std::isfinite(targetHeadingRad)) {
+            result = "invalid odometry reading";
+            break;
+        }
+
+        const double headingError = wrapRad(targetHeadingRad - headingRad);
+        const bool positionReached = dx * dx + dy * dy <= positionToleranceIn * positionToleranceIn;
+        if (positionReached && fabs(headingError) <= headingToleranceRad) {
+            result = "target reached";
+            break;
+        }
+
+        const double dtSec = nowSec - previousSec;
+        previousSec = nowSec;
+        const double xCommand = xPid.update(dx, dtSec);
+        const double yCommand = yPid.update(dy, dtSec);
+        const double turn = headingPid.update(headingError, dtSec, true);
+        // Cap translation before mixing so a large position error doesn't wash out heading correction.
+        const double translationScale = std::max(1.0, hypot(xCommand, yCommand) / maxWheelPercent);
+        const double fieldX = positionReached ? 0.0 : xCommand / translationScale;
+        const double fieldY = positionReached ? 0.0 : yCommand / translationScale;
+
+        // Project field commands onto the robot's forward and right axes.
+        const double forwardPct = fieldX * cos(headingRad) + fieldY * sin(headingRad);
+        const double rightPct = fieldX * sin(headingRad) - fieldY * cos(headingRad);
+
+        // Order matches driveMotors. Positive turn is counterclockwise.
+        // Each wheel's logical forward direction must pull partly forward.
+        double wheelPercent[] = {
+            forwardPct + rightPct - turn,  // front left
+            forwardPct - rightPct + turn,  // front right
+            forwardPct - rightPct - turn,  // back left
+            forwardPct + rightPct + turn   // back right
+        };
+        double peak = maxWheelPercent;
+        for (double command : wheelPercent) {
+            peak = std::max(peak, fabs(command));
+        }
+        // Scale all wheels together so the speed cap preserves their ratios.
+        for (unsigned i = 0; i < sizeof(wheelPercent) / sizeof(wheelPercent[0]); ++i) {
+            wheelPercent[i] *= maxWheelPercent / peak;
+            if (enableMotors) {
+                const double command = wheelPercent[i];
+                if (fabs(command) < 0.01) {
+                    driveMotors[i]->stop();
+                } else {
+                    driveMotors[i]->spin(command > 0.0 ? vex::forward : vex::reverse,
+                                         fabs(command), percent);
+                }
+            }
+        }
+
+        if (nowSec >= nextPrintSec) {
+            printf("dx=%+.1f dy=%+.1f in, heading error=%+.1f deg, FL/FR/BL/BR=%+.1f/%+.1f/%+.1f/%+.1f%%\n",
+                   dx, dy, headingError * 180.0 / PI,
+                   wheelPercent[0], wheelPercent[1], wheelPercent[2], wheelPercent[3]);
+            nextPrintSec = nowSec + 0.2;
+        }
+        vex::wait(20, msec);
+    }
+
+    if (enableMotors) {
+        for (motor* driveMotor : driveMotors) {
+            driveMotor->stop();
+        }
+    }
+    const double endHeadingDeg = headingRad * 180.0 / PI;
+    printf("MOVE_END,%.0f,%s,target=%.2f/%.2f,stop=%.2f/%.2f/%.2f\n",
+           Brain.timer(msec), result, targetXIn, targetYIn, endXIn, endYIn, endHeadingDeg);
+    fflush(stdout);
+    Brain.Screen.printAt(10, 180, true, "Stop X %.2f Y %.2f H %.2f", endXIn, endYIn, endHeadingDeg);
+    return result;
+}
+
+// ===========================================================================
+//                               WHEEL TEST
+// ===========================================================================
+void testDriveMotors() {
+    // Same order as driveMotors: front left, front right, back left, back right.
+    const controller::button* const wheelButtons[] = {
+        &Controller1.ButtonL1, &Controller1.ButtonR1, &Controller1.ButtonL2, &Controller1.ButtonR2
+    };
+    const char* const wheelNames[] = {"Front left", "Front right", "Back left", "Back right"};
+    constexpr double testSpeedPercent = 15.0;
+    constexpr double maxPulseMs = 350.0;
+
+    for (motor* driveMotor : driveMotors) {
+        driveMotor->stop(coast);
+    }
+    Brain.Screen.clearScreen();
+    Brain.Screen.print("Wheel test | Press B to exit");
+    Brain.Screen.setCursor(2, 1);
+    Brain.Screen.print("L1: front left   R1: front right");
+    Brain.Screen.setCursor(3, 1);
+    Brain.Screen.print("L2: back left    R2: back right");
+
+    bool readyForPress = false;  // Require released buttons at startup and after each pulse.
+    while (!Controller1.ButtonB.pressing()) {
+        if (!Controller1.installed()) {
+            readyForPress = false;
+            vex::wait(20, msec);
+            continue;
+        }
+
+        unsigned pressedCount = 0;
+        unsigned selectedWheel = 0;
+        for (unsigned i = 0; i < sizeof(wheelButtons) / sizeof(wheelButtons[0]); ++i) {
+            if (wheelButtons[i]->pressing()) {
+                ++pressedCount;
+                selectedWheel = i;
+            }
+        }
+
+        if (readyForPress && pressedCount == 1) {
+            motor& wheel = *driveMotors[selectedWheel];
+            Brain.Screen.setCursor(4, 1);
+            Brain.Screen.clearLine();
+            if (wheel.installed()) {
+                Brain.Screen.print("Testing %s", wheelNames[selectedWheel]);
+                wheel.spin(vex::forward, testSpeedPercent, percent);
+                const double stopAtMs = Brain.timer(msec) + maxPulseMs;
+                while (wheelButtons[selectedWheel]->pressing() && Controller1.installed() &&
+                       !Controller1.ButtonB.pressing() && Brain.timer(msec) < stopAtMs) {
+                    vex::wait(10, msec);
+                }
+                wheel.stop(coast);
+            } else {
+                Brain.Screen.print("%s: motor not detected", wheelNames[selectedWheel]);
+            }
+        }
+        readyForPress = pressedCount == 0;
+        vex::wait(20, msec);
+    }
+
+    Brain.Screen.setCursor(4, 1);
+    Brain.Screen.clearLine();
+    Brain.Screen.print("Wheel test ended");
+}
+
+// ===========================================================================
 //                                  MAIN
 // ===========================================================================
 int main() {
-    preMatch(180);          
+    const bool enableMotorTest = false;
+    if (enableMotorTest) {
+        testDriveMotors();
+        return 0;
+    }
 
+    // Set the robot's measured starting pose before a powered test.
+    preMatch(180.0, 72.0, 72.0);
+    // trackWidthCalibration(10);  // Run on its own before starting odometry.
+    const bool enableDriveTest = true;
     task odom(odomTask);
 
-    // trackWidthCalibration(10);   // uncomment to calibrate
+    // Gains are in {kP, kI, kD} order. Position uses inches and heading uses radians.
+    const PidGains xGains{3.0, 0.0, 0.0};
+    const PidGains yGains{2.0, 0.0, 0.0};
+    const PidGains headingGains{10.0, 0.0, 0.0};
+
+    if (enableDriveTest) {
+        bool startWasReleased = false;
+        const char* lastPrompt = nullptr;
+        while (true) {
+            if (Controller1.ButtonB.pressing()) return 0;
+            const bool controllerConnected = Controller1.installed();
+            const bool startPressed = Controller1.ButtonA.pressing();
+            if (controllerConnected && startWasReleased && startPressed) break;
+            startWasReleased = controllerConnected && !startPressed;
+            const char* prompt = !controllerConnected ? "Waiting for Controller link" :
+                startWasReleased ? "Press A to drive | B cancels" : "Release A to arm test";
+            if (prompt != lastPrompt) {
+                Brain.Screen.printAt(10, 150, true, "%-36s", prompt);
+                lastPrompt = prompt;
+            }
+            vex::wait(20, msec);
+        }
+        Brain.Screen.printAt(10, 150, true, "%-36s", "Driving | B cancels");
+    }
+
+    // Facing 180 degrees, forward is toward decreasing field X.
+    const double driveTimeoutSec = 10.0;
+    const char* result = moveToPoint(36.0, 90.0, xGains, yGains, headingGains,
+                                     driveTimeoutSec, enableDriveTest);
+    Brain.Screen.printAt(10, 150, true, "Move: %-30s", result);
 
     while (true) {
         vex::wait(20, msec);
